@@ -459,6 +459,49 @@ defmodule PopcornCanvas.Canvas do
       JS.run!(
         """
         ({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor }) => {
+          const patchSvg = window.__popcornCanvasPatchSvg ??= (target, markup) => {
+            const parsed = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${markup}</svg>`, "image/svg+xml").documentElement;
+            const sameKind = (left, right) => left.nodeType === right.nodeType && (left.nodeType !== 1 || (left.namespaceURI === right.namespaceURI && left.localName === right.localName));
+            const sync = (destination, source) => {
+              if (destination.nodeType !== 1) {
+                if (destination.nodeValue !== source.nodeValue) destination.nodeValue = source.nodeValue;
+                return;
+              }
+              if (destination !== target) {
+                for (const attribute of [...destination.attributes]) {
+                  if (!source.hasAttributeNS(attribute.namespaceURI, attribute.localName)) destination.removeAttributeNode(attribute);
+                }
+                for (const attribute of [...source.attributes]) {
+                  if (destination.getAttributeNS(attribute.namespaceURI, attribute.localName) !== attribute.value) {
+                    destination.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
+                  }
+                }
+              }
+              let cursor = destination.firstChild;
+              for (const desired of [...source.childNodes]) {
+                let node = cursor;
+                if (!node || !sameKind(node, desired)) {
+                  let candidate = node?.nextSibling ?? null;
+                  while (candidate && !sameKind(candidate, desired)) candidate = candidate.nextSibling;
+                  if (candidate) {
+                    destination.insertBefore(candidate, node);
+                    node = candidate;
+                  } else {
+                    node = document.importNode(desired, false);
+                    destination.insertBefore(node, cursor);
+                  }
+                }
+                sync(node, desired);
+                cursor = node.nextSibling;
+              }
+              while (cursor) {
+                const next = cursor.nextSibling;
+                destination.removeChild(cursor);
+                cursor = next;
+              }
+            };
+            sync(target, parsed);
+          };
           const queue = window.__popcornCanvasRenderQueue ??= { queued: false, value: null };
           queue.value = { svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor };
           if (queue.queued) return;
@@ -466,7 +509,7 @@ defmodule PopcornCanvas.Canvas do
           requestAnimationFrame(() => {
             queue.queued = false;
             const state = queue.value;
-            document.querySelector('#cga3-scene-content').innerHTML = state.svg;
+            patchSvg(document.querySelector('#cga3-scene-content'), state.svg);
             document.querySelector('#cga3-elements').innerHTML = state.elements;
             document.querySelector('#cga3-zoom').value = state.radius;
             document.querySelector('#cga3-count').textContent = state.count;

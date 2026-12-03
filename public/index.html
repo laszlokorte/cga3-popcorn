@@ -27,10 +27,78 @@
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
+                gap: 1rem;
+                overflow-x: auto;
                 background: #172033;
                 color: white;
             }
+            .header-controls,
+            .header-offset,
+            .header-controls > label {
+                display: flex;
+                align-items: center;
+                white-space: nowrap;
+            }
+            .header-controls {
+                flex: none;
+                gap: 0.9rem;
+            }
+            .header-controls > label {
+                gap: 0.35rem;
+                font-size: 0.8rem;
+            }
+            .header-offset {
+                gap: 0.45rem;
+                font-size: 0.75rem;
+            }
+            .header-offset label {
+                display: grid;
+                grid-template-columns: auto 4.25rem;
+                align-items: center;
+                gap: 0.2rem;
+            }
+            .header-offset input {
+                width: 100%;
+                margin: 0;
+            }
+            .header-color {
+                display: flex;
+                align-items: center;
+                gap: 0.3rem;
+                font-size: 0.8rem;
+                white-space: nowrap;
+            }
+            .header-color input {
+                appearance: none;
+                -webkit-appearance: none;
+                width: 1.35rem;
+                height: 1.35rem;
+                padding: 0;
+                overflow: hidden;
+                border: 0;
+                border-radius: 50%;
+                background: transparent;
+                cursor: pointer;
+            }
+            .header-color input::-webkit-color-swatch-wrapper {
+                padding: 0;
+            }
+            .header-color input::-webkit-color-swatch,
+            .header-color input::-moz-color-swatch {
+                border: 0;
+                border-radius: 50%;
+            }
+            .header-color input:focus-visible {
+                outline: 2px solid white;
+                outline-offset: 2px;
+            }
+            .header-controls input[type="checkbox"] {
+                margin: 0;
+            }
             header strong {
+                align-self: center;
+                font-size: 1.35rem;
+                line-height: 1;
                 letter-spacing: 0.04em;
             }
             button {
@@ -70,6 +138,10 @@
                 font-size: 0.95rem;
                 margin: 1.15rem 0 0.5rem;
             }
+            .elements-heading span {
+                color: #64748b;
+                font-weight: 500;
+            }
             .hint {
                 margin: 0 0 0.8rem;
                 color: #64748b;
@@ -86,6 +158,7 @@
             }
             .axis {
                 display: flex;
+                justify-content: flex-end;
                 gap: 0.25rem;
             }
             .axis button {
@@ -95,10 +168,48 @@
             .tools {
                 display: flex;
                 gap: 0.4rem;
-                margin-top: 0.8rem;
+                margin: 0.8rem 0 0.8rem;
             }
             .tools button {
                 flex: 1;
+            }
+            .result-transform {
+                display: inline-flex;
+                min-width: 4.5rem;
+                justify-content: center;
+                align-items: center;
+                padding: 0.25rem 0.45rem;
+                border: 1px solid #cbd2de;
+                border-radius: 0.4rem;
+                color: #475569;
+                background: #fff;
+                font-size: 0.75rem;
+                line-height: 1.2;
+                white-space: nowrap;
+                cursor: pointer;
+                transition:
+                    color 120ms ease,
+                    background 120ms ease,
+                    border-color 120ms ease;
+            }
+            .result-transform:hover {
+                border-color: var(--result-color, #64748b);
+            }
+            .result-transform:has(input:checked) {
+                border-color: var(--result-color, #475569);
+                color: #fff;
+                background: var(--result-color, #475569);
+            }
+            .result-transform:focus-within {
+                outline: 2px solid var(--result-color, #475569);
+                outline-offset: 2px;
+            }
+            .result-transform input {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                margin: 0;
+                opacity: 0;
             }
             .result-expression {
                 display: block;
@@ -114,13 +225,17 @@
             }
             .result-row {
                 --result-color: #475569;
-                display: flex;
-                justify-content: space-between;
-                gap: 0.5rem;
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) 4.5rem auto;
+                gap: 0.4rem;
                 align-items: center;
                 padding: 0.35rem 0.35rem 0.35rem 0.5rem;
                 border-bottom: 1px solid #e2e8f0;
                 border-left: 3px solid var(--result-color);
+            }
+            .result-row > button {
+                min-width: 3.7rem;
+                padding: 0.25rem 0.4rem;
             }
             .result-row > span {
                 color: var(--result-color);
@@ -134,6 +249,10 @@
             }
             .result-row[data-result="gp"] {
                 --result-color: #0891b2;
+            }
+            .apply-operation {
+                width: 100%;
+                margin: 0.35rem 0 0.75rem;
             }
             .elements {
                 display: grid;
@@ -185,26 +304,34 @@
                 display: flex;
                 flex-direction: column;
             }
-            .toolbar {
-                padding: 0.7rem 1rem;
+            .scene-container {
+                position: relative;
+                min-width: 0;
+                min-height: 0;
+                flex: 1;
                 display: flex;
-                align-items: center;
-                gap: 0.8rem;
-                background: #fff;
-                border-bottom: 1px solid #cbd2de;
             }
-            .toolbar label {
+            .zoom-overlay {
+                position: absolute;
+                right: 1rem;
+                bottom: 1rem;
+                z-index: 1;
                 display: flex;
-                gap: 0.55rem;
                 align-items: center;
+                gap: 0.55rem;
+                padding: 0.45rem 0.65rem;
+                border: 1px solid #cbd2de;
+                border-radius: 0.5rem;
+                background: rgb(255 255 255 / 92%);
                 color: #475569;
+                box-shadow: 0 2px 8px rgb(15 23 42 / 15%);
             }
             #cga3-zoom {
-                width: min(220px, 30vw);
+                width: min(160px, 22vw);
             }
             #cga3-scene {
                 width: 100%;
-                height: auto;
+                height: 100%;
                 min-height: 0;
                 flex: 1;
                 touch-action: none;
@@ -239,9 +366,13 @@
                     border-color: #334155;
                 }
                 .hint,
-                .add-grid span,
-                .toolbar label {
+                .add-grid span {
                     color: #aab6cb;
+                }
+                .zoom-overlay {
+                    color: #aab6cb;
+                    background: rgb(23 32 51 / 92%);
+                    border-color: #475569;
                 }
                 button,
                 .element {
@@ -264,10 +395,8 @@
                 .result-row[data-result] {
                     border-left-color: var(--result-color);
                 }
-                main,
-                .toolbar {
+                main {
                     background: #172033;
-                    border-color: #334155;
                 }
                 #cga3-scene {
                     background: #fff;
@@ -276,14 +405,68 @@
         </style>
     </head>
     <body>
-        <header><strong>CGA3</strong></header>
+        <header>
+            <strong>CGA3</strong>
+            <div class="header-controls">
+                <label
+                    ><input id="toggle-point-cloud" type="checkbox" /> Point
+                    cloud</label
+                >
+                <label
+                    ><input id="toggle-vector-field" type="checkbox" /> Vector
+                    field</label
+                >
+                <label
+                    ><input id="toggle-grid" type="checkbox" checked /> 3D
+                    grid</label
+                >
+                <label class="header-color" for="point-cloud-color"
+                    >Cloud<input
+                        id="point-cloud-color"
+                        type="color"
+                        value="#f97316"
+                /></label>
+                <label class="header-color" for="vector-field-color"
+                    >Field<input
+                        id="vector-field-color"
+                        type="color"
+                        value="#38bdf8"
+                /></label>
+                <button id="export-svg" type="button">Export SVG</button>
+                <div class="header-offset" aria-label="Point cloud offset">
+                    <span>Offset</span>
+                    <label for="point-cloud-offset-x"
+                        >X<input
+                            id="point-cloud-offset-x"
+                            type="range"
+                            min="-3"
+                            max="3"
+                            step="0.1"
+                            value="0"
+                    /></label>
+                    <label for="point-cloud-offset-y"
+                        >Y<input
+                            id="point-cloud-offset-y"
+                            type="range"
+                            min="-3"
+                            max="3"
+                            step="0.1"
+                            value="0"
+                    /></label>
+                    <label for="point-cloud-offset-z"
+                        >Z<input
+                            id="point-cloud-offset-z"
+                            type="range"
+                            min="-3"
+                            max="3"
+                            step="0.1"
+                            value="0"
+                    /></label>
+                </div>
+            </div>
+        </header>
         <div class="layout">
             <aside id="cga3-controls">
-                <h1>Scene elements <span id="cga3-count">0</span>/16</h1>
-                <p class="hint">
-                    Add geometric primitives and inspect their combinations.
-                    Drag the scene to orbit; scroll to zoom.
-                </p>
                 <div class="add-grid">
                     <span>Point</span>
                     <div class="axis">
@@ -430,12 +613,18 @@
                         </button>
                     </div>
                 </div>
-                <div class="tools">
-                    <button data-action="clear">Clear scene</button>
-                </div>
                 <h2>Algebraic results</h2>
                 <div class="result-row" data-result="sum">
-                    <span>Sum</span
+                    <span>Sum</span>
+                    <label
+                        class="result-transform"
+                        for="point-cloud-transform-sum"
+                        ><input
+                            id="point-cloud-transform-sum"
+                            type="radio"
+                            name="point-cloud-transform"
+                            value="sum"
+                        />Apply</label
                     ><button
                         id="toggle-sum"
                         type="button"
@@ -447,7 +636,16 @@
                 </div>
                 <code class="result-expression" id="sum-expression"></code>
                 <div class="result-row" data-result="meet">
-                    <span>Wedge (meet)</span
+                    <span>Wedge (meet)</span>
+                    <label
+                        class="result-transform"
+                        for="point-cloud-transform-meet"
+                        ><input
+                            id="point-cloud-transform-meet"
+                            type="radio"
+                            name="point-cloud-transform"
+                            value="meet"
+                        />Apply</label
                     ><button
                         id="toggle-meet"
                         type="button"
@@ -459,7 +657,17 @@
                 </div>
                 <code class="result-expression" id="meet-expression"></code>
                 <div class="result-row" data-result="gp">
-                    <span>Geometric product</span
+                    <span>Geometric product</span>
+                    <label
+                        class="result-transform"
+                        for="point-cloud-transform-gp"
+                        ><input
+                            id="point-cloud-transform-gp"
+                            type="radio"
+                            name="point-cloud-transform"
+                            value="gp"
+                            checked
+                        />Apply</label
                     ><button
                         id="toggle-gp"
                         type="button"
@@ -470,13 +678,42 @@
                     </button>
                 </div>
                 <code class="result-expression" id="gp-expression"></code>
-                <h2>Elements</h2>
+                <button
+                    class="apply-operation"
+                    type="button"
+                    data-action="apply"
+                >
+                    Apply selected operation
+                </button>
+
+                <h2 class="elements-heading">
+                    Elements <span id="cga3-count">0</span>/16
+                </h2>
+                <div class="tools">
+                    <button data-action="clear">Clear scene</button>
+                </div>
                 <div class="elements" id="cga3-elements"></div>
             </aside>
             <main>
-                <div class="toolbar">
-                    <label for="cga3-zoom"
-                        >Zoom
+                <div class="scene-container">
+                    <svg
+                        id="cga3-scene"
+                        viewBox="-100 -100 200 200"
+                        preserveAspectRatio="xMidYMid slice"
+                        role="img"
+                        aria-label="Interactive three-dimensional CGA scene"
+                    >
+                        <rect
+                            x="-100"
+                            y="-100"
+                            width="200"
+                            height="200"
+                            fill="#fff"
+                        />
+                        <g id="cga3-scene-content"></g>
+                    </svg>
+                    <div class="zoom-overlay">
+                        <label for="cga3-zoom">Zoom</label>
                         <input
                             id="cga3-zoom"
                             type="range"
@@ -484,24 +721,9 @@
                             max="30"
                             step="0.1"
                             value="10"
-                    /></label>
+                        />
+                    </div>
                 </div>
-                <svg
-                    id="cga3-scene"
-                    viewBox="-100 -100 200 200"
-                    preserveAspectRatio="xMidYMid slice"
-                    role="img"
-                    aria-label="Interactive three-dimensional CGA scene"
-                >
-                    <rect
-                        x="-100"
-                        y="-100"
-                        width="200"
-                        height="200"
-                        fill="#fff"
-                    />
-                    <g id="cga3-scene-content"></g>
-                </svg>
             </main>
         </div>
         <script type="module">

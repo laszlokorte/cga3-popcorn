@@ -5,6 +5,7 @@ defmodule PopcornCanvas.Canvas do
   alias Popcorn.JS
 
   @name __MODULE__
+  @vector_field_segments 40
   @palette [
     "#b45309",
     "#2563eb",
@@ -35,25 +36,95 @@ defmodule PopcornCanvas.Canvas do
        elements: [],
        show_sum: false,
        show_meet: true,
-       show_gp: false
+       show_gp: false,
+       show_point_cloud: false,
+       show_vector_field: false,
+       show_grid: true,
+       point_cloud_color: "#f97316",
+       vector_field_color: "#38bdf8",
+       point_cloud_transform: "gp",
+       point_cloud_offset: {0.0, 0.0, 0.0},
+       point_cloud_points: letter_point_cloud(),
+       vector_field_points: vector_field_cloud(),
+       algebra_cache_key: nil,
+       sum_result: nil,
+       meet_result: nil,
+       gp_result: nil,
+       overlay_operation_key: nil,
+       overlay_transform: nil,
+       transformed_point_cloud_key: nil,
+       transformed_point_cloud: [],
+       vector_field_cache_key: nil,
+       vector_field_cache: []
      }, {:continue, :mount}}
   end
 
   @impl true
   def handle_continue(:mount, state) do
+    state = prepare_overlay_cache(state)
+
     with :ok <- JS.await_ready() do
       JS.run!(
         """
         ({ pid }, { cast }) => {
           const scene = document.querySelector("#cga3-scene");
+          document.querySelector("#export-svg").addEventListener("click", () => {
+            const svg = scene.cloneNode(true);
+            const { width, height } = scene.getBoundingClientRect();
+            svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+            svg.setAttribute("width", Math.round(width));
+            svg.setAttribute("height", Math.round(height));
+            const presentationProperties = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "opacity", "vector-effect"];
+            const originals = [scene, ...scene.querySelectorAll("*")];
+            const clones = [svg, ...svg.querySelectorAll("*")];
+            originals.forEach((element, index) => {
+              const computed = getComputedStyle(element);
+              for (const property of presentationProperties) {
+                clones[index].setAttribute(property, computed.getPropertyValue(property));
+              }
+            });
+            const source = new XMLSerializer().serializeToString(svg);
+            const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+            const link = document.createElement("a");
+            link.href = url;
+            const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+            link.download = `cga3-scene-${timestamp}.svg`;
+            link.click();
+            URL.revokeObjectURL(url);
+          });
           document.querySelector("#cga3-controls").addEventListener("click", (event) => {
             const button = event.target.closest("button[data-action]");
             if (!button || !event.currentTarget.contains(button)) return;
             event.preventDefault();
             event.stopPropagation();
-            cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result: button.dataset.result || "" });
+            const result = button.dataset.result || (button.dataset.action === "apply" ? document.querySelector('input[name="point-cloud-transform"]:checked')?.value || "gp" : "");
+                        cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result });
           });
-          document.querySelector("#cga3-zoom").addEventListener("input", (event) => cast(pid, { action: "zoom", value: Number(event.target.value) }));
+          let pendingFrame = {};
+          let frameQueued = false;
+          const scheduleFrameUpdate = (key, value, accumulate = false) => {
+            pendingFrame[key] = accumulate ? (pendingFrame[key] || 0) + value : value;
+            if (frameQueued) return;
+            frameQueued = true;
+            requestAnimationFrame(() => {
+              const update = pendingFrame;
+              pendingFrame = {};
+              frameQueued = false;
+              cast(pid, { action: "frame", ...update });
+            });
+          };
+          document.querySelector("#cga3-zoom").addEventListener("input", (event) => scheduleFrameUpdate("radius", Number(event.target.value)));
+          document.querySelector("#toggle-point-cloud").addEventListener("change", (event) => cast(pid, { action: "point_cloud", value: event.target.checked }));
+          document.querySelector("#toggle-vector-field").addEventListener("change", (event) => cast(pid, { action: "vector_field", value: event.target.checked }));
+          document.querySelector("#toggle-grid").addEventListener("change", (event) => cast(pid, { action: "grid", value: event.target.checked }));
+          document.querySelector("#point-cloud-color").addEventListener("input", (event) => scheduleFrameUpdate("point_cloud_color", event.target.value));
+          document.querySelector("#vector-field-color").addEventListener("input", (event) => scheduleFrameUpdate("vector_field_color", event.target.value));
+          document.querySelectorAll('input[name="point-cloud-transform"]').forEach((radio) => radio.addEventListener("change", (event) => {
+            if (event.target.checked) cast(pid, { action: "point_cloud_transform", value: event.target.value });
+          }));
+          for (const axis of ["x", "y", "z"]) {
+            document.querySelector(`#point-cloud-offset-${axis}`).addEventListener("input", (event) => scheduleFrameUpdate(`offset_${axis}`, Number(event.target.value)));
+          }
           let last = null;
           scene.addEventListener("pointerdown", (event) => {
             if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
@@ -65,13 +136,14 @@ defmodule PopcornCanvas.Canvas do
             if (!last || !scene.hasPointerCapture(event.pointerId)) return;
             const dx = event.clientX - last[0], dy = event.clientY - last[1];
             last = [event.clientX, event.clientY];
-            cast(pid, { action: "rotate", h: -dx / window.innerWidth * 20, v: dy / window.innerHeight * 20 });
+            scheduleFrameUpdate("h", -dx / window.innerWidth * 20, true);
+            scheduleFrameUpdate("v", dy / window.innerHeight * 20, true);
           });
           scene.addEventListener("pointerup", () => { last = null; });
           scene.addEventListener("pointercancel", () => { last = null; });
           scene.addEventListener("wheel", (event) => {
             event.preventDefault();
-            cast(pid, { action: "zoom_by", value: event.deltaY / window.innerHeight * 2 });
+            scheduleFrameUpdate("zoom_by", event.deltaY / window.innerHeight * 2, true);
           }, { passive: false });
         }
         """,
@@ -90,6 +162,43 @@ defmodule PopcornCanvas.Canvas do
 
   def handle_cast(%{"action" => "add", "kind" => kind}, state), do: add_element(state, kind, "z")
 
+  def handle_cast(%{"action" => "frame"} = frame, state) do
+    camera = state.camera
+    h = number_or(frame["h"], 0.0)
+    v = number_or(frame["v"], 0.0)
+    radius = number_or(frame["radius"], camera.radius)
+    zoom_by = number_or(frame["zoom_by"], 0.0)
+
+    camera = %{
+      camera
+      | yaw: camera.yaw + h * 0.5,
+        pitch: clamp(camera.pitch + v * 0.5, -:math.pi() / 2.05, :math.pi() / 2.05),
+        radius: clamp(radius * :math.exp(zoom_by), 1, 100)
+    }
+
+    point_cloud_color = color_or(frame["point_cloud_color"], state.point_cloud_color)
+    vector_field_color = color_or(frame["vector_field_color"], state.vector_field_color)
+
+    offset =
+      Enum.reduce(["x", "y", "z"], state.point_cloud_offset, fn axis, offset ->
+        case frame["offset_#{axis}"] do
+          value when is_number(value) ->
+            put_elem(offset, axis_index(axis), clamp(value, -3.0, 3.0))
+
+          _ ->
+            offset
+        end
+      end)
+
+    update(%{
+      state
+      | camera: camera,
+        point_cloud_offset: offset,
+        point_cloud_color: point_cloud_color,
+        vector_field_color: vector_field_color
+    })
+  end
+
   def handle_cast(%{"action" => "rotate", "h" => h, "v" => v}, state) do
     camera = state.camera
     pitch = clamp(camera.pitch + v * 0.5, -:math.pi() / 2.05, :math.pi() / 2.05)
@@ -105,6 +214,25 @@ defmodule PopcornCanvas.Canvas do
   def handle_cast(%{"action" => "reset"}, state),
     do: update(%{state | camera: %{yaw: 0.0, pitch: 0.3, radius: 10.0}, focus: {0.0, 0.0, 0.0}})
 
+  def handle_cast(%{"action" => "point_cloud", "value" => value}, state) when is_boolean(value),
+    do: update(%{state | show_point_cloud: value})
+
+  def handle_cast(%{"action" => "vector_field", "value" => value}, state) when is_boolean(value),
+    do: update(%{state | show_vector_field: value})
+
+  def handle_cast(%{"action" => "grid", "value" => value}, state) when is_boolean(value),
+    do: update(%{state | show_grid: value})
+
+  def handle_cast(%{"action" => "point_cloud_transform", "value" => transform}, state)
+      when transform in ["sum", "meet", "gp"],
+      do: update(%{state | point_cloud_transform: transform})
+
+  def handle_cast(%{"action" => "point_cloud_offset", "axis" => axis, "value" => value}, state)
+      when axis in ["x", "y", "z"] and is_number(value) do
+    offset = put_elem(state.point_cloud_offset, axis_index(axis), clamp(value, -3.0, 3.0))
+    update(%{state | point_cloud_offset: offset})
+  end
+
   def handle_cast(%{"action" => "clear"}, state), do: update(%{state | elements: []})
 
   def handle_cast(%{"action" => "dual", "index" => index}, state),
@@ -117,6 +245,24 @@ defmodule PopcornCanvas.Canvas do
     case parse_index(index, length(state.elements)) do
       {:ok, index} -> update(%{state | elements: List.delete_at(state.elements, index)})
       :error -> {:noreply, state}
+    end
+  end
+
+  def handle_cast(%{"action" => "apply", "result" => result}, state)
+      when result in ["sum", "meet", "gp"] do
+    if state.elements == [] do
+      {:noreply, state}
+    else
+      object =
+        case result do
+          "sum" -> sum_all(state.elements)
+          "meet" -> meet_all(state.elements)
+          "gp" -> gp_all(state.elements)
+        end
+
+      color = Enum.at(@palette, 0, "#111827")
+      element = %{object: object, kind: result, params: %{}, color: color}
+      update(%{state | elements: [element]})
     end
   end
 
@@ -139,6 +285,7 @@ defmodule PopcornCanvas.Canvas do
   defp add_element(state, kind, axis) do
     {x, y, z} = axis_offset(axis)
     {object, params} = primitive(kind, {x, y, z})
+    object = if object, do: normalize_object(object), else: object
 
     if is_nil(object) do
       {:noreply, state}
@@ -169,12 +316,20 @@ defmodule PopcornCanvas.Canvas do
 
   defp primitive("line", {x, y, z}) do
     axis = axis_key({x, y, z})
-    {line_element(axis), %{x: 0.0, y: 0.0, z: 0.0, radius: 4.0, axis: axis}}
+    line = CGA3.dual(line_element(axis))
+    {line, %{x: 0.0, y: 0.0, z: 0.0, radius: 4.0, axis: axis}}
   end
 
   defp primitive("circle", {x, y, z}) do
     axis = axis_key({x, y, z})
-    circle = CGA3.meet(plane_element(axis), CGA3.sphere(CGA3.point(x, y, z), 1.0))
+
+    circle =
+      case axis do
+        "x" -> CGA3.new(e1p: 1.0)
+        "y" -> CGA3.new(e2p: 1.0)
+        _ -> CGA3.new(e3p: 1.0)
+      end
+
     {circle, %{x: x, y: y, z: z, radius: 1.0, axis: axis}}
   end
 
@@ -209,6 +364,9 @@ defmodule PopcornCanvas.Canvas do
   defp axis_offset("x"), do: {1.0, 0.0, 0.0}
   defp axis_offset("y"), do: {0.0, 1.0, 0.0}
   defp axis_offset(_), do: {0.0, 0.0, 1.0}
+  defp axis_index("x"), do: 0
+  defp axis_index("y"), do: 1
+  defp axis_index(_), do: 2
   defp axis_key({x, _, _}) when x == 1.0, do: "x"
   defp axis_key({_, y, _}) when y == 1.0, do: "y"
   defp axis_key(_), do: "z"
@@ -238,6 +396,7 @@ defmodule PopcornCanvas.Canvas do
   defp parse_index(_, _), do: :error
 
   defp update(state) do
+    state = prepare_overlay_cache(state)
     draw(state)
     {:noreply, state}
   end
@@ -247,7 +406,7 @@ defmodule PopcornCanvas.Canvas do
     elements = render_element_list(state.elements)
 
     JS.run!(
-      "({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression }) => { document.querySelector('#cga3-scene-content').innerHTML = svg; document.querySelector('#cga3-elements').innerHTML = elements; document.querySelector('#cga3-zoom').value = radius; document.querySelector('#cga3-count').textContent = count; document.querySelector('#toggle-sum').textContent = sum ? 'Hide' : 'Show'; document.querySelector('#toggle-meet').textContent = meet ? 'Hide' : 'Show'; document.querySelector('#toggle-gp').textContent = gp ? 'Hide' : 'Show'; document.querySelector('#sum-expression').textContent = sumExpression; document.querySelector('#meet-expression').textContent = meetExpression; document.querySelector('#gp-expression').textContent = gpExpression; }",
+      "({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudOffset, pointCloudColor, vectorFieldColor }) => { document.querySelector('#cga3-scene-content').innerHTML = svg; document.querySelector('#cga3-elements').innerHTML = elements; document.querySelector('#cga3-zoom').value = radius; document.querySelector('#cga3-count').textContent = count; document.querySelector('#toggle-sum').textContent = sum ? 'Hide' : 'Show'; document.querySelector('#toggle-meet').textContent = meet ? 'Hide' : 'Show'; document.querySelector('#toggle-gp').textContent = gp ? 'Hide' : 'Show'; document.querySelector('#sum-expression').textContent = sumExpression; document.querySelector('#meet-expression').textContent = meetExpression; document.querySelector('#gp-expression').textContent = gpExpression; document.querySelector('#toggle-point-cloud').checked = showPointCloud; document.querySelector('#toggle-vector-field').checked = showVectorField; document.querySelector('#toggle-grid').checked = showGrid; document.querySelector('#point-cloud-color').value = pointCloudColor; document.querySelector('#vector-field-color').value = vectorFieldColor; document.querySelectorAll('input[name=point-cloud-transform]').forEach((radio) => radio.checked = radio.value === pointCloudTransform); for (const axis of ['x', 'y', 'z']) document.querySelector(`#point-cloud-offset-${axis}`).value = pointCloudOffset[axis]; }",
       %{
         svg: svg,
         elements: elements,
@@ -256,9 +415,20 @@ defmodule PopcornCanvas.Canvas do
         sum: state.show_sum,
         meet: state.show_meet,
         gp: state.show_gp,
-        sumExpression: result_expression(sum_all(state.elements)),
-        meetExpression: result_expression(meet_all(state.elements)),
-        gpExpression: result_expression(gp_all(state.elements))
+        sumExpression: result_expression(state.sum_result),
+        meetExpression: result_expression(state.meet_result),
+        gpExpression: result_expression(state.gp_result),
+        showPointCloud: state.show_point_cloud,
+        showVectorField: state.show_vector_field,
+        showGrid: state.show_grid,
+        pointCloudTransform: state.point_cloud_transform,
+        pointCloudOffset: %{
+          x: elem(state.point_cloud_offset, 0),
+          y: elem(state.point_cloud_offset, 1),
+          z: elem(state.point_cloud_offset, 2)
+        },
+        pointCloudColor: state.point_cloud_color,
+        vectorFieldColor: state.vector_field_color
       }
     )
   end
@@ -289,32 +459,50 @@ defmodule PopcornCanvas.Canvas do
     camera = camera_frame(state.camera, state.focus)
 
     grid =
-      for n <- -5..5, into: [] do
-        [project_line(camera, {-5, n, 0}, {5, n, 0}), project_line(camera, {n, -5, 0}, {n, 5, 0})]
+      if state.show_grid do
+        for n <- -5..5, into: [] do
+          [
+            project_line(camera, {-5, n, 0}, {5, n, 0}),
+            project_line(camera, {n, -5, 0}, {n, 5, 0})
+          ]
+        end
+        |> List.flatten()
+        |> Enum.reject(&is_nil/1)
+      else
+        []
       end
-      |> List.flatten()
-      |> Enum.reject(&is_nil/1)
 
     shapes =
       state.elements
       |> Enum.with_index()
       |> Enum.flat_map(fn {element, _index} ->
-        render_operation(element.object, element.color, camera)
+        render_element(element, camera)
       end)
 
     results = render_results(state, camera)
-    Enum.join(grid ++ shapes ++ results, "")
+    overlays = render_cloud_overlays(state, camera)
+    Enum.join(grid ++ shapes ++ results ++ overlays, "")
   end
 
-  defp render_element(%{kind: "point", params: p, color: color}, _i, camera) do
-    case project(camera, {p.x, p.y, p.z}) do
-      nil -> []
-      {x, y, depth} -> [circle(x, y, max(1.0, 3 / :math.sqrt(depth)), color, "#fff", "2")]
+  defp render_element(%{kind: "circle", object: object, color: color}, camera) do
+    circle = CGA3.dual(object)
+
+    if CGA3.circle?(circle) do
+      render_result_circle(camera, CGA3.circle_parameters(circle), color)
+    else
+      render_operation(object, color, camera)
     end
+  rescue
+    _ -> render_operation(object, color, camera)
   end
 
-  defp render_element(%{kind: "sphere", params: p, color: color}, _i, camera) do
-    fill = sphere_camera_fill(p, camera, color)
+  defp render_element(%{object: object, color: color}, camera),
+    do: render_operation(object, color, camera)
+
+  defp render_sphere(p, camera, color, imaginary?) do
+    fill_opacity = if imaginary?, do: "0.035", else: "0.12"
+    stroke_opacity = if imaginary?, do: "0.65", else: "0.55"
+    fill = sphere_camera_fill(p, camera, color, fill_opacity)
 
     latitudes =
       Enum.map(
@@ -326,7 +514,8 @@ defmodule PopcornCanvas.Canvas do
             camera,
             color,
             "1",
-            "0.55"
+            stroke_opacity,
+            imaginary?
           )
         end
       )
@@ -341,32 +530,283 @@ defmodule PopcornCanvas.Canvas do
           camera,
           color,
           "1",
-          "0.65"
+          "0.65",
+          imaginary?
         )
       end
 
     fill ++ latitudes ++ longitudes
   end
 
-  defp render_element(_, _, _), do: []
-
   defp render_results(state, camera) do
-    results = [
-      {state.show_sum, "#7c3aed", fn -> sum_all(state.elements) end},
-      {state.show_meet, "#dc2626", fn -> meet_all(state.elements) end},
-      {state.show_gp, "#0891b2", fn -> gp_all(state.elements) end}
+    [
+      {state.show_sum, state.sum_result, "#7c3aed"},
+      {state.show_meet, state.meet_result, "#dc2626"},
+      {state.show_gp, state.gp_result, "#0891b2"}
     ]
-
-    Enum.flat_map(results, fn
-      {true, color, operation} when length(state.elements) >= 2 ->
-        case operation.() do
-          nil -> []
-          object -> render_operation(object, color, camera)
-        end
+    |> Enum.flat_map(fn
+      {true, object, color} when length(state.elements) >= 2 ->
+        render_operation(object, color, camera)
 
       _ ->
         []
     end)
+  end
+
+  defp prepare_overlay_cache(state) do
+    element_key = Enum.map(state.elements, & &1.object)
+
+    state =
+      if state.algebra_cache_key == element_key do
+        state
+      else
+        %{
+          state
+          | algebra_cache_key: element_key,
+            sum_result: sum_all(state.elements),
+            meet_result: meet_all(state.elements),
+            gp_result: gp_all(state.elements),
+            overlay_operation_key: nil,
+            transformed_point_cloud_key: nil,
+            transformed_point_cloud: [],
+            vector_field_cache_key: nil,
+            vector_field_cache: []
+        }
+      end
+
+    operation_key = {state.point_cloud_transform, element_key}
+
+    state =
+      if state.overlay_operation_key == operation_key do
+        state
+      else
+        %{
+          state
+          | overlay_operation_key: operation_key,
+            overlay_transform: point_cloud_transform(state),
+            transformed_point_cloud_key: nil,
+            transformed_point_cloud: [],
+            vector_field_cache_key: nil,
+            vector_field_cache: []
+        }
+      end
+
+    cloud_key = {operation_key, state.point_cloud_offset}
+
+    state =
+      if state.show_point_cloud and state.transformed_point_cloud_key != cloud_key do
+        points = Enum.map(state.point_cloud_points, &offset_point(&1, state.point_cloud_offset))
+
+        transformed =
+          if CGA3.zero?(state.overlay_transform) do
+            []
+          else
+            Enum.flat_map(points, fn point ->
+              case transformed_point(point, state.overlay_transform) do
+                nil -> []
+                coords -> [coords]
+              end
+            end)
+          end
+
+        %{state | transformed_point_cloud_key: cloud_key, transformed_point_cloud: transformed}
+      else
+        state
+      end
+
+    state =
+      if state.show_vector_field and state.vector_field_cache_key != operation_key do
+        trajectories =
+          vector_field_trajectories(state.overlay_transform, state.vector_field_points)
+
+        %{state | vector_field_cache_key: operation_key, vector_field_cache: trajectories}
+      else
+        state
+      end
+
+    state
+  end
+
+  defp render_cloud_overlays(state, camera) do
+    cloud =
+      if state.show_point_cloud do
+        original_points =
+          Enum.map(state.point_cloud_points, &offset_point(&1, state.point_cloud_offset))
+
+        render_cloud_points(original_points, camera, state.point_cloud_color, "0.65") ++
+          render_cloud_points(
+            state.transformed_point_cloud,
+            camera,
+            state.point_cloud_color,
+            "0.55"
+          )
+      else
+        []
+      end
+
+    cloud ++
+      if(state.show_vector_field,
+        do: render_vector_field(state.vector_field_cache, camera, state.vector_field_color),
+        else: []
+      )
+  end
+
+  defp render_cloud_points(points, camera, color, opacity) do
+    Enum.flat_map(points, fn point ->
+      case project(camera, point) do
+        nil ->
+          []
+
+        {x, y, depth} ->
+          [
+            "<circle cx=\"#{fmt(x)}\" cy=\"#{fmt(y)}\" r=\"#{fmt(14 / depth)}\" fill=\"#{color}\" opacity=\"#{opacity}\" pointer-events=\"none\"/>"
+          ]
+      end
+    end)
+  end
+
+  defp render_vector_field(trajectories, camera, color) do
+    paths =
+      Enum.with_index(trajectories)
+      |> Enum.flat_map(fn {samples, index} ->
+        projected = Enum.map(samples, &project(camera, &1))
+
+        visible =
+          projected
+          |> Enum.chunk_by(&is_nil/1)
+          |> Enum.filter(fn
+            [{_, _, _} | _] = segment -> length(segment) >= 2
+            _ -> false
+          end)
+
+        Enum.flat_map(visible, fn [{x, y, _} | rest] ->
+          d =
+            "M #{fmt(x)} #{fmt(y)} " <>
+              Enum.map_join(rest, " ", fn {px, py, _} -> "L #{fmt(px)} #{fmt(py)}" end)
+
+          complete = not is_nil(List.last(projected)) and length(visible) == 1
+          marker = if complete, do: " marker-end=\"url(#point-cloud-arrowhead)\"", else: ""
+
+          [
+            "<path d=\"#{d}\" fill=\"none\" stroke=\"#{color}\" stroke-width=\"3\" opacity=\"0.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" vector-effect=\"non-scaling-stroke\" pointer-events=\"none\"/>",
+            "<path id=\"vector-field-arrow-#{index}\" d=\"#{d}\" fill=\"none\" stroke=\"#{color}\" stroke-width=\"3\" stroke-dasharray=\"0.32 0.48\" pathLength=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" vector-effect=\"non-scaling-stroke\"#{marker} pointer-events=\"none\"><animate attributeName=\"stroke-dashoffset\" from=\"0\" to=\"-0.8\" dur=\"1s\" begin=\"0.35s\" repeatCount=\"indefinite\"/></path>"
+          ]
+        end)
+      end)
+
+    if paths == [] do
+      []
+    else
+      [
+        "<defs><marker id=\"point-cloud-arrowhead\" viewBox=\"0 0 10 10\" refX=\"8\" refY=\"5\" markerWidth=\"4\" markerHeight=\"4\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\" fill=\"#{color}\"/></marker></defs><g id=\"vector-field\" opacity=\"0.65\" pointer-events=\"none\">"
+        | paths
+      ] ++ ["</g>"]
+    end
+  end
+
+  defp vector_field_trajectories(transform, points) do
+    with false <- CGA3.zero?(transform),
+         {:ok, generator} <- interpolation_generator(transform),
+         false <- CGA3.zero?(generator) do
+      motors =
+        for step <- 0..@vector_field_segments do
+          CGA3.exp(CGA3.scale(step / @vector_field_segments, generator))
+        end
+
+      points
+      |> Enum.map(fn point -> Enum.map(motors, &transformed_point(point, &1)) end)
+      |> Enum.filter(fn trajectory -> Enum.all?(trajectory, &(not is_nil(&1))) end)
+    else
+      _ -> []
+    end
+  rescue
+    _ -> []
+  end
+
+  defp interpolation_generator(transform) do
+    if rigid_motor?(transform) do
+      case CGA3.log(transform) do
+        {:ok, generator} -> {:ok, generator}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:ok, transform}
+    end
+  end
+
+  defp rigid_motor?(motor) do
+    reverse = CGA3.reverse(motor)
+    infinity = CGA3.new(ep: 1.0, em: 1.0)
+
+    Enum.all?(CGA3.grades(motor), &(&1 in [0, 2, 4])) and
+      coefficient_norm(CGA3.sub(CGA3.gp(motor, reverse), CGA3.one())) < 1.0e-6 and
+      coefficient_norm(CGA3.sub(CGA3.gp(CGA3.gp(motor, infinity), reverse), infinity)) < 1.0e-6
+  rescue
+    _ -> false
+  end
+
+  defp coefficient_norm(%{data: coefficients}) when is_tuple(coefficients) do
+    values = Tuple.to_list(coefficients)
+    scale = Enum.reduce(values, 0.0, fn value, max -> max(abs(value), max) end)
+
+    if scale == 0.0 do
+      0.0
+    else
+      scale *
+        :math.sqrt(Enum.reduce(values, 0.0, fn value, sum -> sum + (value / scale) ** 2 end))
+    end
+  end
+
+  defp vector_field_cloud do
+    half_count = 10
+    golden_angle = :math.pi() * (3 - :math.sqrt(5))
+
+    for index <- 0..(half_count - 1), reduce: [] do
+      points ->
+        direction_y = 1 - 2 * (index + 0.5) / half_count
+        ring_radius = :math.sqrt(1 - direction_y * direction_y)
+        angle = golden_angle * index
+        radius = 3.0 * :math.pow((index + 0.5) / half_count, 1 / 3)
+        x = radius * ring_radius * :math.cos(angle)
+        y = radius * direction_y
+        z = radius * ring_radius * :math.sin(angle)
+        [{x, y, z}, {-x, -y, -z} | points]
+    end
+    |> Enum.reverse()
+  end
+
+  defp letter_point_cloud do
+    strokes = [
+      {{-1.8, -2.0}, {-1.8, 2.0}, 12},
+      {{-1.8, 2.0}, {1.8, 2.0}, 12},
+      {{-1.8, 0.0}, {0.8, 0.0}, 9}
+    ]
+
+    Enum.flat_map(strokes, fn {{x1, y1}, {x2, y2}, count} ->
+      for depth <- [0.25, 0.0, 0.25], step <- 0..(count - 1) do
+        t = step / (count - 1)
+        {3.0 + depth, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t}
+      end
+    end)
+  end
+
+  defp offset_point({x, y, z}, {offset_x, offset_y, offset_z}),
+    do: {x + offset_x, y + offset_y, z + offset_z}
+
+  defp transformed_point({x, y, z}, transform) do
+    CGA3.point(x, y, z)
+    |> then(&CGA3.transform(&1, transform))
+    |> CGA3.point_coordinates()
+  rescue
+    _ -> nil
+  end
+
+  defp point_cloud_transform(state) do
+    case state.point_cloud_transform do
+      "sum" -> state.sum_result
+      "meet" -> state.meet_result
+      _ -> state.gp_result
+    end
   end
 
   defp render_operation(object, color, camera) do
@@ -397,11 +837,13 @@ defmodule PopcornCanvas.Canvas do
       CGA3.sphere?(object) ->
         case CGA3.sphere_parameters(object) do
           {:sphere, {:real, {x, y, z}, radius}} ->
-            render_element(
-              %{kind: "sphere", params: %{x: x, y: y, z: z, radius: radius}, color: color},
-              0,
-              camera
-            )
+            render_sphere(%{x: x, y: y, z: z, radius: radius}, camera, color, false)
+
+          {:sphere, {:imag, {x, y, z}, radius}} ->
+            render_sphere(%{x: x, y: y, z: z, radius: radius}, camera, color, true)
+
+          {:sphere, {:tangent, {x, y, z}, _radius}} ->
+            render_result_point(camera, {x, y, z}, color)
 
           _ ->
             []
@@ -561,17 +1003,31 @@ defmodule PopcornCanvas.Canvas do
 
   defp sum_all([]), do: CGA3.zero()
 
-  defp sum_all([first | rest]) do
-    first = normalize_for_sum(first.object)
-    Enum.reduce(rest, first, fn item, acc -> CGA3.add(acc, normalize_for_sum(item.object)) end)
+  defp sum_all(elements) do
+    if Enum.all?(elements, &CGA3.point?(&1.object)) do
+      {x, y, z} =
+        Enum.reduce(elements, {0.0, 0.0, 0.0}, fn element, {sum_x, sum_y, sum_z} ->
+          {point_x, point_y, point_z} = CGA3.point_coordinates(element.object)
+          {sum_x + point_x, sum_y + point_y, sum_z + point_z}
+        end)
+
+      count = length(elements)
+      CGA3.point(x / count, y / count, z / count)
+    else
+      [first | rest] = elements
+      first = normalize_for_sum(first.object)
+      Enum.reduce(rest, first, fn item, acc -> CGA3.add(acc, normalize_for_sum(item.object)) end)
+    end
   end
 
-  defp normalize_for_sum(object) do
+  defp normalize_object(object) do
     case CGA3.normalize(object) do
       {:ok, normalized} -> normalized
       :error -> object
     end
   end
+
+  defp normalize_for_sum(object), do: normalize_object(object)
 
   defp meet_all([]), do: CGA3.one()
 
@@ -609,8 +1065,17 @@ defmodule PopcornCanvas.Canvas do
     end
   end
 
-  defp sphere_path(points, _center, camera, color, width, opacity) do
-    projected_path(points, camera, color, "none", width, opacity)
+  defp sphere_path(points, _center, camera, color, width, opacity, imaginary?) do
+    paths = projected_path(points, camera, color, "none", width, opacity)
+
+    if imaginary? do
+      Enum.map(
+        paths,
+        &String.replace(&1, "vector-effect=", ~s(stroke-dasharray="5 3" vector-effect=))
+      )
+    else
+      paths
+    end
   end
 
   defp projected_polygon(points, camera, color, opacity) do
@@ -632,7 +1097,7 @@ defmodule PopcornCanvas.Canvas do
     end
   end
 
-  defp sphere_camera_fill(p, {eye, right, up, forward}, color) do
+  defp sphere_camera_fill(p, {eye, right, up, forward}, color, opacity) do
     relative = {p.x - elem(eye, 0), p.y - elem(eye, 1), p.z - elem(eye, 2)}
     camera_x = dot(relative, right)
     camera_y = dot(relative, up)
@@ -669,7 +1134,7 @@ defmodule PopcornCanvas.Canvas do
           y = -100 * center_v
 
           [
-            "<ellipse cx=\"#{fmt(x)}\" cy=\"#{fmt(y)}\" rx=\"#{fmt(radius_a)}\" ry=\"#{fmt(radius_b)}\" transform=\"rotate(#{fmt(angle)} #{fmt(x)} #{fmt(y)})\" fill=\"#{color}\" fill-opacity=\"0.12\" stroke=\"none\" pointer-events=\"none\"/>"
+            "<ellipse cx=\"#{fmt(x)}\" cy=\"#{fmt(y)}\" rx=\"#{fmt(radius_a)}\" ry=\"#{fmt(radius_b)}\" transform=\"rotate(#{fmt(angle)} #{fmt(x)} #{fmt(y)})\" fill=\"#{color}\" fill-opacity=\"#{opacity}\" stroke=\"none\" pointer-events=\"none\"/>"
           ]
         else
           []
@@ -826,6 +1291,15 @@ defmodule PopcornCanvas.Canvas do
 
   defp cross({ax, ay, az}, {bx, by, bz}),
     do: {ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx}
+
+  defp number_or(value, _default) when is_number(value), do: value
+  defp number_or(_, default), do: default
+
+  defp color_or(value, fallback) when is_binary(value) do
+    if Regex.match?(~r/^#[0-9A-Fa-f]{6}$/, value), do: value, else: fallback
+  end
+
+  defp color_or(_, fallback), do: fallback
 
   defp clamp(value, minimum, maximum), do: max(minimum, min(maximum, value))
 end

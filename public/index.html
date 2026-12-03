@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light dark" />
+        <title>CGA3 — Popcorn</title>
+        <style>
+            :root {
+                font:
+                    14px system-ui,
+                    sans-serif;
+                color: #172033;
+                background: #eef1f6;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                height: 100vh;
+                overflow: hidden;
+            }
+            header {
+                height: 3rem;
+                padding: 0 1rem;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                background: #172033;
+                color: white;
+            }
+            header strong {
+                letter-spacing: 0.04em;
+            }
+            button {
+                font: inherit;
+                border: 1px solid #cbd2de;
+                border-radius: 0.4rem;
+                color: inherit;
+                background: #fff;
+                padding: 0.4rem 0.65rem;
+                cursor: pointer;
+            }
+            button:hover {
+                border-color: #64748b;
+                background: #f1f5f9;
+            }
+            button[data-action="delete"] {
+                color: #b91c1c;
+            }
+            .layout {
+                display: grid;
+                grid-template-columns: minmax(260px, 320px) 1fr;
+                height: calc(100vh - 3rem);
+                min-height: 0;
+            }
+            aside {
+                min-height: 0;
+                padding: 1rem;
+                overflow-y: auto;
+                background: #f8fafc;
+                border-right: 1px solid #cbd2de;
+            }
+            h1 {
+                font-size: 1.15rem;
+                margin: 0 0 0.8rem;
+            }
+            h2 {
+                font-size: 0.95rem;
+                margin: 1.15rem 0 0.5rem;
+            }
+            .hint {
+                margin: 0 0 0.8rem;
+                color: #64748b;
+                line-height: 1.45;
+            }
+            .add-grid {
+                display: grid;
+                grid-template-columns: 1fr auto;
+                gap: 0.45rem;
+                align-items: center;
+            }
+            .add-grid span {
+                color: #475569;
+            }
+            .axis {
+                display: flex;
+                gap: 0.25rem;
+            }
+            .axis button {
+                min-width: 2rem;
+                padding: 0.35rem;
+            }
+            .tools {
+                display: flex;
+                gap: 0.4rem;
+                margin-top: 0.8rem;
+            }
+            .tools button {
+                flex: 1;
+            }
+            .result-expression {
+                display: block;
+                max-height: 4.1em;
+                overflow: auto;
+                overflow-wrap: anywhere;
+                padding: 0.15rem 0 0.45rem;
+                color: #64748b;
+                font:
+                    0.7rem/1.35 ui-monospace,
+                    monospace;
+                white-space: normal;
+            }
+            .result-row {
+                --result-color: #475569;
+                display: flex;
+                justify-content: space-between;
+                gap: 0.5rem;
+                align-items: center;
+                padding: 0.35rem 0.35rem 0.35rem 0.5rem;
+                border-bottom: 1px solid #e2e8f0;
+                border-left: 3px solid var(--result-color);
+            }
+            .result-row > span {
+                color: var(--result-color);
+                font-weight: 600;
+            }
+            .result-row[data-result="sum"] {
+                --result-color: #7c3aed;
+            }
+            .result-row[data-result="meet"] {
+                --result-color: #dc2626;
+            }
+            .result-row[data-result="gp"] {
+                --result-color: #0891b2;
+            }
+            .elements {
+                display: grid;
+                gap: 0.4rem;
+                max-height: 45vh;
+                overflow-y: auto;
+                align-content: start;
+                padding-right: 0.25rem;
+            }
+            .element {
+                display: flex;
+                align-items: center;
+                gap: 0.35rem;
+                border: 1px solid #d5dbe5;
+                border-left: 4px solid var(--color);
+                border-radius: 0.4rem;
+                background: white;
+                padding: 0.4rem;
+            }
+            .element-info {
+                flex: 1;
+                min-width: 0;
+                display: grid;
+                gap: 0.2rem;
+            }
+            .element-name {
+                color: var(--color);
+                font-weight: 600;
+                text-transform: capitalize;
+            }
+            .element-expression {
+                display: block;
+                max-height: 4.1em;
+                overflow: auto;
+                overflow-wrap: anywhere;
+                color: #64748b;
+                font:
+                    0.7rem/1.35 ui-monospace,
+                    monospace;
+                white-space: normal;
+            }
+            .element button {
+                flex: none;
+                padding: 0.25rem 0.4rem;
+            }
+            main {
+                min-width: 0;
+                min-height: 0;
+                display: flex;
+                flex-direction: column;
+            }
+            .toolbar {
+                padding: 0.7rem 1rem;
+                display: flex;
+                align-items: center;
+                gap: 0.8rem;
+                background: #fff;
+                border-bottom: 1px solid #cbd2de;
+            }
+            .toolbar label {
+                display: flex;
+                gap: 0.55rem;
+                align-items: center;
+                color: #475569;
+            }
+            #cga3-zoom {
+                width: min(220px, 30vw);
+            }
+            #cga3-scene {
+                width: 100%;
+                height: auto;
+                min-height: 0;
+                flex: 1;
+                touch-action: none;
+                background: white;
+                cursor: grab;
+            }
+            #cga3-scene:active {
+                cursor: grabbing;
+            }
+            @media (max-width: 760px) {
+                .layout {
+                    grid-template-columns: 1fr;
+                    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+                }
+                aside {
+                    order: 2;
+                    border-right: 0;
+                    border-top: 1px solid #cbd2de;
+                }
+                #cga3-scene {
+                    height: auto;
+                    min-height: 0;
+                }
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    color: #e5eaf2;
+                    background: #111827;
+                }
+                aside {
+                    background: #182235;
+                    border-color: #334155;
+                }
+                .hint,
+                .add-grid span,
+                .toolbar label {
+                    color: #aab6cb;
+                }
+                button,
+                .element {
+                    color: #e5eaf2;
+                    background: #202c40;
+                    border-color: #475569;
+                }
+                .element {
+                    border-left-color: var(--color);
+                }
+                .element-name {
+                    color: var(--color);
+                }
+                button:hover {
+                    background: #334155;
+                }
+                .result-row {
+                    border-color: #334155;
+                }
+                .result-row[data-result] {
+                    border-left-color: var(--result-color);
+                }
+                main,
+                .toolbar {
+                    background: #172033;
+                    border-color: #334155;
+                }
+                #cga3-scene {
+                    background: #fff;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <header><strong>CGA3</strong></header>
+        <div class="layout">
+            <aside id="cga3-controls">
+                <h1>Scene elements <span id="cga3-count">0</span>/16</h1>
+                <p class="hint">
+                    Add geometric primitives and inspect their combinations.
+                    Drag the scene to orbit; scroll to zoom.
+                </p>
+                <div class="add-grid">
+                    <span>Point</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="point"
+                            data-axis="origin"
+                        >
+                            O</button
+                        ><button
+                            data-action="add"
+                            data-kind="point"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="point"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="point"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                    <span>Sphere</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="sphere"
+                            data-axis="origin"
+                        >
+                            O</button
+                        ><button
+                            data-action="add"
+                            data-kind="sphere"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="sphere"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="sphere"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                    <span>Plane</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="plane"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="plane"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="plane"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                    <span>Line</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="line"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="line"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="line"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                    <span>Circle</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="circle"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="circle"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="circle"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                    <span>Point pair</span>
+                    <div class="axis">
+                        <button
+                            data-action="add"
+                            data-kind="point_pair"
+                            data-axis="x"
+                        >
+                            X</button
+                        ><button
+                            data-action="add"
+                            data-kind="point_pair"
+                            data-axis="y"
+                        >
+                            Y</button
+                        ><button
+                            data-action="add"
+                            data-kind="point_pair"
+                            data-axis="z"
+                        >
+                            Z
+                        </button>
+                    </div>
+                </div>
+                <div class="tools">
+                    <button data-action="clear">Clear scene</button>
+                </div>
+                <h2>Algebraic results</h2>
+                <div class="result-row" data-result="sum">
+                    <span>Sum</span
+                    ><button
+                        id="toggle-sum"
+                        type="button"
+                        data-action="toggle"
+                        data-result="sum"
+                    >
+                        Show
+                    </button>
+                </div>
+                <code class="result-expression" id="sum-expression"></code>
+                <div class="result-row" data-result="meet">
+                    <span>Wedge (meet)</span
+                    ><button
+                        id="toggle-meet"
+                        type="button"
+                        data-action="toggle"
+                        data-result="meet"
+                    >
+                        Hide
+                    </button>
+                </div>
+                <code class="result-expression" id="meet-expression"></code>
+                <div class="result-row" data-result="gp">
+                    <span>Geometric product</span
+                    ><button
+                        id="toggle-gp"
+                        type="button"
+                        data-action="toggle"
+                        data-result="gp"
+                    >
+                        Show
+                    </button>
+                </div>
+                <code class="result-expression" id="gp-expression"></code>
+                <h2>Elements</h2>
+                <div class="elements" id="cga3-elements"></div>
+            </aside>
+            <main>
+                <div class="toolbar">
+                    <label for="cga3-zoom"
+                        >Zoom
+                        <input
+                            id="cga3-zoom"
+                            type="range"
+                            min="1"
+                            max="30"
+                            step="0.1"
+                            value="10"
+                    /></label>
+                </div>
+                <svg
+                    id="cga3-scene"
+                    viewBox="-100 -100 200 200"
+                    preserveAspectRatio="xMidYMid slice"
+                    role="img"
+                    aria-label="Interactive three-dimensional CGA scene"
+                >
+                    <rect
+                        x="-100"
+                        y="-100"
+                        width="200"
+                        height="200"
+                        fill="#fff"
+                    />
+                    <g id="cga3-scene-content"></g>
+                </svg>
+            </main>
+        </div>
+        <script type="module">
+            import { Popcorn } from "./out/index.mjs";
+            await Popcorn.init();
+        </script>
+    </body>
+</html>

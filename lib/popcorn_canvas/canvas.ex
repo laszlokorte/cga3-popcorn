@@ -29,16 +29,34 @@ defmodule PopcornCanvas.Canvas do
 
   @impl true
   def init(_opts) do
+    {plane, plane_params} = primitive("plane", {0.0, 0.0, 0.0})
+    {sphere, sphere_params} = primitive("sphere", {0.0, 0.0, 0.0})
+
+    elements = [
+      %{
+        object: normalize_object(plane),
+        kind: "plane",
+        params: plane_params,
+        color: Enum.at(@palette, 0)
+      },
+      %{
+        object: normalize_object(sphere),
+        kind: "sphere",
+        params: sphere_params,
+        color: Enum.at(@palette, 1)
+      }
+    ]
+
     {:ok,
      %{
-       camera: %{yaw: 0.0, pitch: 0.3, radius: 10.0},
+       camera: %{yaw: :math.pi() / 4, pitch: 0.3, radius: 10.0},
        focus: {0.0, 0.0, 0.0},
-       elements: [],
+       elements: elements,
        show_sum: false,
        show_meet: true,
        show_gp: false,
-       show_point_cloud: false,
-       show_vector_field: false,
+       show_point_cloud: true,
+       show_vector_field: true,
        show_grid: true,
        point_cloud_color: "#f97316",
        vector_field_color: "#38bdf8",
@@ -55,7 +73,8 @@ defmodule PopcornCanvas.Canvas do
        transformed_point_cloud_key: nil,
        transformed_point_cloud: [],
        vector_field_cache_key: nil,
-       vector_field_cache: []
+       vector_field_cache: [],
+       draw_key: nil
      }, {:continue, :mount}}
   end
 
@@ -63,95 +82,99 @@ defmodule PopcornCanvas.Canvas do
   def handle_continue(:mount, state) do
     state = prepare_overlay_cache(state)
 
-    with :ok <- JS.await_ready() do
-      JS.run!(
-        """
-        ({ pid }, { cast }) => {
-          const scene = document.querySelector("#cga3-scene");
-          document.querySelector("#export-svg").addEventListener("click", () => {
-            const svg = scene.cloneNode(true);
-            const { width, height } = scene.getBoundingClientRect();
-            svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-            svg.setAttribute("width", Math.round(width));
-            svg.setAttribute("height", Math.round(height));
-            const presentationProperties = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "opacity", "vector-effect"];
-            const originals = [scene, ...scene.querySelectorAll("*")];
-            const clones = [svg, ...svg.querySelectorAll("*")];
-            originals.forEach((element, index) => {
-              const computed = getComputedStyle(element);
-              for (const property of presentationProperties) {
-                clones[index].setAttribute(property, computed.getPropertyValue(property));
+    state =
+      with :ok <- JS.await_ready() do
+        JS.run!(
+          """
+          ({ pid }, { cast }) => {
+            const scene = document.querySelector("#cga3-scene");
+            document.querySelector("#export-svg").addEventListener("click", () => {
+              const svg = scene.cloneNode(true);
+              const { width, height } = scene.getBoundingClientRect();
+              svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+              svg.setAttribute("width", Math.round(width));
+              svg.setAttribute("height", Math.round(height));
+              const presentationProperties = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "opacity", "vector-effect"];
+              const originals = [scene, ...scene.querySelectorAll("*")];
+              const clones = [svg, ...svg.querySelectorAll("*")];
+              originals.forEach((element, index) => {
+                const computed = getComputedStyle(element);
+                for (const property of presentationProperties) {
+                  clones[index].setAttribute(property, computed.getPropertyValue(property));
+                }
+              });
+              const source = new XMLSerializer().serializeToString(svg);
+              const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+              const link = document.createElement("a");
+              link.href = url;
+              const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+              link.download = `cga3-scene-${timestamp}.svg`;
+              link.click();
+              URL.revokeObjectURL(url);
+            });
+            document.querySelector("#cga3-controls").addEventListener("click", (event) => {
+              const button = event.target.closest("button[data-action]");
+              if (!button || !event.currentTarget.contains(button)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const result = button.dataset.result || (button.dataset.action === "apply" ? document.querySelector('input[name="point-cloud-transform"]:checked')?.value || "gp" : "");
+                          cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result });
+            });
+            let pendingFrame = {};
+            let frameQueued = false;
+            const scheduleFrameUpdate = (key, value, accumulate = false) => {
+              pendingFrame[key] = accumulate ? (pendingFrame[key] || 0) + value : value;
+              if (frameQueued) return;
+              frameQueued = true;
+              requestAnimationFrame(() => {
+                const update = pendingFrame;
+                pendingFrame = {};
+                frameQueued = false;
+                cast(pid, { action: "frame", ...update });
+              });
+            };
+
+            document.querySelector("#cga3-zoom").addEventListener("input", (event) => scheduleFrameUpdate("radius", Number(event.target.value)));
+            document.querySelector("#toggle-point-cloud").addEventListener("change", (event) => cast(pid, { action: "point_cloud", value: event.target.checked }));
+            document.querySelector("#toggle-vector-field").addEventListener("change", (event) => cast(pid, { action: "vector_field", value: event.target.checked }));
+            document.querySelector("#toggle-grid").addEventListener("change", (event) => cast(pid, { action: "grid", value: event.target.checked }));
+            document.querySelector("#point-cloud-color").addEventListener("input", (event) => scheduleFrameUpdate("point_cloud_color", event.target.value));
+            document.querySelector("#vector-field-color").addEventListener("input", (event) => scheduleFrameUpdate("vector_field_color", event.target.value));
+            document.querySelectorAll('input[name="point-cloud-transform"]').forEach((radio) => radio.addEventListener("change", (event) => {
+              if (event.target.checked) cast(pid, { action: "point_cloud_transform", value: event.target.value });
+            }));
+            for (const axis of ["x", "y", "z"]) {
+              document.querySelector(`#point-cloud-offset-${axis}`).addEventListener("input", (event) => scheduleFrameUpdate(`offset_${axis}`, Number(event.target.value)));
+            }
+            let last = null;
+            scene.addEventListener("pointerdown", (event) => {
+              if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
+                scene.setPointerCapture(event.pointerId);
+                last = [event.clientX, event.clientY];
               }
             });
-            const source = new XMLSerializer().serializeToString(svg);
-            const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
-            const link = document.createElement("a");
-            link.href = url;
-            const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-            link.download = `cga3-scene-${timestamp}.svg`;
-            link.click();
-            URL.revokeObjectURL(url);
-          });
-          document.querySelector("#cga3-controls").addEventListener("click", (event) => {
-            const button = event.target.closest("button[data-action]");
-            if (!button || !event.currentTarget.contains(button)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            const result = button.dataset.result || (button.dataset.action === "apply" ? document.querySelector('input[name="point-cloud-transform"]:checked')?.value || "gp" : "");
-                        cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result });
-          });
-          let pendingFrame = {};
-          let frameQueued = false;
-          const scheduleFrameUpdate = (key, value, accumulate = false) => {
-            pendingFrame[key] = accumulate ? (pendingFrame[key] || 0) + value : value;
-            if (frameQueued) return;
-            frameQueued = true;
-            requestAnimationFrame(() => {
-              const update = pendingFrame;
-              pendingFrame = {};
-              frameQueued = false;
-              cast(pid, { action: "frame", ...update });
-            });
-          };
-          document.querySelector("#cga3-zoom").addEventListener("input", (event) => scheduleFrameUpdate("radius", Number(event.target.value)));
-          document.querySelector("#toggle-point-cloud").addEventListener("change", (event) => cast(pid, { action: "point_cloud", value: event.target.checked }));
-          document.querySelector("#toggle-vector-field").addEventListener("change", (event) => cast(pid, { action: "vector_field", value: event.target.checked }));
-          document.querySelector("#toggle-grid").addEventListener("change", (event) => cast(pid, { action: "grid", value: event.target.checked }));
-          document.querySelector("#point-cloud-color").addEventListener("input", (event) => scheduleFrameUpdate("point_cloud_color", event.target.value));
-          document.querySelector("#vector-field-color").addEventListener("input", (event) => scheduleFrameUpdate("vector_field_color", event.target.value));
-          document.querySelectorAll('input[name="point-cloud-transform"]').forEach((radio) => radio.addEventListener("change", (event) => {
-            if (event.target.checked) cast(pid, { action: "point_cloud_transform", value: event.target.value });
-          }));
-          for (const axis of ["x", "y", "z"]) {
-            document.querySelector(`#point-cloud-offset-${axis}`).addEventListener("input", (event) => scheduleFrameUpdate(`offset_${axis}`, Number(event.target.value)));
-          }
-          let last = null;
-          scene.addEventListener("pointerdown", (event) => {
-            if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
-              scene.setPointerCapture(event.pointerId);
+            scene.addEventListener("pointermove", (event) => {
+              if (!last || !scene.hasPointerCapture(event.pointerId)) return;
+              const dx = event.clientX - last[0], dy = event.clientY - last[1];
               last = [event.clientX, event.clientY];
-            }
-          });
-          scene.addEventListener("pointermove", (event) => {
-            if (!last || !scene.hasPointerCapture(event.pointerId)) return;
-            const dx = event.clientX - last[0], dy = event.clientY - last[1];
-            last = [event.clientX, event.clientY];
-            scheduleFrameUpdate("h", -dx / window.innerWidth * 20, true);
-            scheduleFrameUpdate("v", dy / window.innerHeight * 20, true);
-          });
-          scene.addEventListener("pointerup", () => { last = null; });
-          scene.addEventListener("pointercancel", () => { last = null; });
-          scene.addEventListener("wheel", (event) => {
-            event.preventDefault();
-            scheduleFrameUpdate("zoom_by", event.deltaY / window.innerHeight * 2, true);
-          }, { passive: false });
-        }
-        """,
-        %{pid: self()}
-      )
+              scheduleFrameUpdate("h", -dx / window.innerWidth * 20, true);
+              scheduleFrameUpdate("v", dy / window.innerHeight * 20, true);
+            });
+            scene.addEventListener("pointerup", () => { last = null; });
+            scene.addEventListener("pointercancel", () => { last = null; });
+            scene.addEventListener("wheel", (event) => {
+              event.preventDefault();
+              scheduleFrameUpdate("zoom_by", event.deltaY / window.innerHeight * 2, true);
+            }, { passive: false });
+          }
+          """,
+          %{pid: self()}
+        )
 
-      draw(state)
-    end
+        draw(state)
+      else
+        _ -> state
+      end
 
     {:noreply, state}
   end
@@ -183,7 +206,7 @@ defmodule PopcornCanvas.Canvas do
       Enum.reduce(["x", "y", "z"], state.point_cloud_offset, fn axis, offset ->
         case frame["offset_#{axis}"] do
           value when is_number(value) ->
-            put_elem(offset, axis_index(axis), clamp(value, -3.0, 3.0))
+            put_elem(offset, axis_index(axis), value)
 
           _ ->
             offset
@@ -229,7 +252,7 @@ defmodule PopcornCanvas.Canvas do
 
   def handle_cast(%{"action" => "point_cloud_offset", "axis" => axis, "value" => value}, state)
       when axis in ["x", "y", "z"] and is_number(value) do
-    offset = put_elem(state.point_cloud_offset, axis_index(axis), clamp(value, -3.0, 3.0))
+    offset = put_elem(state.point_cloud_offset, axis_index(axis), value)
     update(%{state | point_cloud_offset: offset})
   end
 
@@ -397,40 +420,94 @@ defmodule PopcornCanvas.Canvas do
 
   defp update(state) do
     state = prepare_overlay_cache(state)
-    draw(state)
+    state = draw(state)
     {:noreply, state}
   end
 
-  defp draw(state) do
-    svg = render_scene(state)
-    elements = render_element_list(state.elements)
+  defp draw_key(state) do
+    {
+      state.camera,
+      state.focus,
+      state.elements,
+      state.show_sum,
+      state.show_meet,
+      state.show_gp,
+      state.show_grid,
+      state.show_point_cloud,
+      state.show_vector_field,
+      state.point_cloud_transform,
+      state.point_cloud_offset,
+      state.point_cloud_color,
+      state.vector_field_color,
+      state.sum_result,
+      state.meet_result,
+      state.gp_result,
+      state.transformed_point_cloud,
+      state.vector_field_cache
+    }
+  end
 
-    JS.run!(
-      "({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudOffset, pointCloudColor, vectorFieldColor }) => { document.querySelector('#cga3-scene-content').innerHTML = svg; document.querySelector('#cga3-elements').innerHTML = elements; document.querySelector('#cga3-zoom').value = radius; document.querySelector('#cga3-count').textContent = count; document.querySelector('#toggle-sum').textContent = sum ? 'Hide' : 'Show'; document.querySelector('#toggle-meet').textContent = meet ? 'Hide' : 'Show'; document.querySelector('#toggle-gp').textContent = gp ? 'Hide' : 'Show'; document.querySelector('#sum-expression').textContent = sumExpression; document.querySelector('#meet-expression').textContent = meetExpression; document.querySelector('#gp-expression').textContent = gpExpression; document.querySelector('#toggle-point-cloud').checked = showPointCloud; document.querySelector('#toggle-vector-field').checked = showVectorField; document.querySelector('#toggle-grid').checked = showGrid; document.querySelector('#point-cloud-color').value = pointCloudColor; document.querySelector('#vector-field-color').value = vectorFieldColor; document.querySelectorAll('input[name=point-cloud-transform]').forEach((radio) => radio.checked = radio.value === pointCloudTransform); for (const axis of ['x', 'y', 'z']) document.querySelector(`#point-cloud-offset-${axis}`).value = pointCloudOffset[axis]; }",
-      %{
-        svg: svg,
-        elements: elements,
-        radius: state.camera.radius,
-        count: length(state.elements),
-        sum: state.show_sum,
-        meet: state.show_meet,
-        gp: state.show_gp,
-        sumExpression: result_expression(state.sum_result),
-        meetExpression: result_expression(state.meet_result),
-        gpExpression: result_expression(state.gp_result),
-        showPointCloud: state.show_point_cloud,
-        showVectorField: state.show_vector_field,
-        showGrid: state.show_grid,
-        pointCloudTransform: state.point_cloud_transform,
-        pointCloudOffset: %{
-          x: elem(state.point_cloud_offset, 0),
-          y: elem(state.point_cloud_offset, 1),
-          z: elem(state.point_cloud_offset, 2)
-        },
-        pointCloudColor: state.point_cloud_color,
-        vectorFieldColor: state.vector_field_color
-      }
-    )
+  defp draw(state) do
+    key = draw_key(state)
+
+    if key == state.draw_key do
+      state
+    else
+      svg = render_scene(state)
+      elements = render_element_list(state.elements)
+
+      JS.run!(
+        """
+        ({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor }) => {
+          const queue = window.__popcornCanvasRenderQueue ??= { queued: false, value: null };
+          queue.value = { svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor };
+          if (queue.queued) return;
+          queue.queued = true;
+          requestAnimationFrame(() => {
+            queue.queued = false;
+            const state = queue.value;
+            document.querySelector('#cga3-scene-content').innerHTML = state.svg;
+            document.querySelector('#cga3-elements').innerHTML = state.elements;
+            document.querySelector('#cga3-zoom').value = state.radius;
+            document.querySelector('#cga3-count').textContent = state.count;
+            document.querySelector('#toggle-sum').textContent = state.sum ? 'Hide' : 'Show';
+            document.querySelector('#toggle-meet').textContent = state.meet ? 'Hide' : 'Show';
+            document.querySelector('#toggle-gp').textContent = state.gp ? 'Hide' : 'Show';
+            document.querySelector('#sum-expression').textContent = state.sumExpression;
+            document.querySelector('#meet-expression').textContent = state.meetExpression;
+            document.querySelector('#gp-expression').textContent = state.gpExpression;
+            document.querySelector('#toggle-point-cloud').checked = state.showPointCloud;
+            document.querySelector('#toggle-vector-field').checked = state.showVectorField;
+            document.querySelector('#toggle-grid').checked = state.showGrid;
+            document.querySelector('#point-cloud-color').value = state.pointCloudColor;
+            document.querySelector('#vector-field-color').value = state.vectorFieldColor;
+            document.querySelectorAll('input[name=point-cloud-transform]').forEach((radio) => radio.checked = radio.value === state.pointCloudTransform);
+
+          });
+        }
+        """,
+        %{
+          svg: svg,
+          elements: elements,
+          radius: state.camera.radius,
+          count: length(state.elements),
+          sum: state.show_sum,
+          meet: state.show_meet,
+          gp: state.show_gp,
+          sumExpression: result_expression(state.sum_result),
+          meetExpression: result_expression(state.meet_result),
+          gpExpression: result_expression(state.gp_result),
+          showPointCloud: state.show_point_cloud,
+          showVectorField: state.show_vector_field,
+          showGrid: state.show_grid,
+          pointCloudTransform: state.point_cloud_transform,
+          pointCloudColor: state.point_cloud_color,
+          vectorFieldColor: state.vector_field_color
+        }
+      )
+
+      %{state | draw_key: key}
+    end
   end
 
   defp result_expression(nil), do: "—"
@@ -659,7 +736,7 @@ defmodule PopcornCanvas.Canvas do
 
         {x, y, depth} ->
           [
-            "<circle cx=\"#{fmt(x)}\" cy=\"#{fmt(y)}\" r=\"#{fmt(14 / depth)}\" fill=\"#{color}\" opacity=\"#{opacity}\" pointer-events=\"none\"/>"
+            "<circle cx=\"#{fmt(x)}\" cy=\"#{fmt(y)}\" r=\"#{fmt(8 / depth)}\" fill=\"#{color}\" opacity=\"#{opacity}\" pointer-events=\"none\"/>"
           ]
       end
     end)
@@ -1078,23 +1155,81 @@ defmodule PopcornCanvas.Canvas do
     end
   end
 
-  defp projected_polygon(points, camera, color, opacity) do
-    case Enum.map(points, &project(camera, &1)) do
-      projected when length(projected) >= 3 ->
-        if Enum.any?(projected, &is_nil/1) do
-          []
-        else
-          coordinates =
-            Enum.map_join(projected, " ", fn {x, y, _depth} -> "#{fmt(x)},#{fmt(y)}" end)
+  defp projected_polygon(points, {eye, right, up, forward}, color, opacity) do
+    camera_points =
+      Enum.map(points, fn point ->
+        delta =
+          {elem(point, 0) - elem(eye, 0), elem(point, 1) - elem(eye, 1),
+           elem(point, 2) - elem(eye, 2)}
 
-          [
-            "<polygon points=\"#{coordinates}\" fill=\"#{color}\" fill-opacity=\"#{opacity}\" stroke=\"none\" pointer-events=\"none\"/>"
-          ]
-        end
+        {dot(delta, right), dot(delta, up), dot(delta, forward)}
+      end)
 
-      _ ->
-        []
+    clipped =
+      Enum.reduce(
+        [
+          fn {_x, _y, z} -> z - 0.05 end,
+          fn {x, _y, z} -> z - x end,
+          fn {x, _y, z} -> z + x end,
+          fn {_x, y, z} -> z - y end,
+          fn {_x, y, z} -> z + y end
+        ],
+        camera_points,
+        &clip_polygon(&2, &1)
+      )
+
+    if length(clipped) >= 3 do
+      coordinates =
+        Enum.map_join(clipped, " ", fn {x, y, z} ->
+          "#{fmt(100 * x / z)},#{fmt(-100 * y / z)}"
+        end)
+
+      [
+        "<polygon points=\"#{coordinates}\" fill=\"#{color}\" fill-opacity=\"#{opacity}\" stroke=\"none\" pointer-events=\"none\"/>"
+      ]
+    else
+      []
     end
+  end
+
+  defp clip_polygon([], _plane), do: []
+
+  defp clip_polygon(points, plane) do
+    previous = List.last(points)
+    previous_value = plane.(previous)
+
+    {clipped, _previous, _previous_value} =
+      Enum.reduce(points, {[], previous, previous_value}, fn current,
+                                                             {output, previous, previous_value} ->
+        current_value = plane.(current)
+        previous_inside? = previous_value >= 0
+        current_inside? = current_value >= 0
+
+        output =
+          cond do
+            previous_inside? and current_inside? ->
+              output ++ [current]
+
+            previous_inside? ->
+              output ++ [polygon_intersection(previous, current, previous_value, current_value)]
+
+            current_inside? ->
+              output ++
+                [polygon_intersection(previous, current, previous_value, current_value), current]
+
+            true ->
+              output
+          end
+
+        {output, current, current_value}
+      end)
+
+    clipped
+  end
+
+  defp polygon_intersection({x1, y1, z1}, {x2, y2, z2}, value1, value2) do
+    t = value1 / (value1 - value2)
+    {x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, z1 + (z2 - z1) * t}
   end
 
   defp sphere_camera_fill(p, {eye, right, up, forward}, color, opacity) do

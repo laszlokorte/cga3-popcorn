@@ -52,6 +52,7 @@ defmodule PopcornCanvas.Canvas do
        camera: %{yaw: :math.pi() / 4, pitch: 0.3, radius: 10.0},
        focus: {0.0, 0.0, 0.0},
        elements: elements,
+       selected_index: nil,
        show_sum: false,
        show_meet: true,
        show_gp: false,
@@ -112,13 +113,20 @@ defmodule PopcornCanvas.Canvas do
               link.click();
               URL.revokeObjectURL(url);
             });
+            document.querySelector("#selected-element-panel").addEventListener("click", (event) => {
+              const button = event.target.closest('button[data-action="deselect"]');
+              if (button) cast(pid, { action: "deselect" });
+            });
             document.querySelector("#cga3-controls").addEventListener("click", (event) => {
               const button = event.target.closest("button[data-action]");
               if (!button || !event.currentTarget.contains(button)) return;
               event.preventDefault();
               event.stopPropagation();
               const result = button.dataset.result || (button.dataset.action === "apply" ? document.querySelector('input[name="point-cloud-transform"]:checked')?.value || "gp" : "");
-                          cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result });
+              if (button.dataset.action === "select") {
+                document.querySelectorAll(".element-select").forEach((item) => item.setAttribute("aria-pressed", item === button ? "true" : "false"));
+              }
+              cast(pid, { action: button.dataset.action, kind: button.dataset.kind || "", axis: button.dataset.axis || "", index: button.dataset.index ?? null, result });
             });
             let pendingFrame = {};
             let frameQueued = false;
@@ -256,7 +264,18 @@ defmodule PopcornCanvas.Canvas do
     update(%{state | point_cloud_offset: offset})
   end
 
-  def handle_cast(%{"action" => "clear"}, state), do: update(%{state | elements: []})
+  def handle_cast(%{"action" => "clear"}, state),
+    do: update(%{state | elements: [], selected_index: nil})
+
+  def handle_cast(%{"action" => "deselect"}, state),
+    do: update(%{state | selected_index: nil})
+
+  def handle_cast(%{"action" => "select", "index" => index}, state) do
+    case parse_index(index, length(state.elements)) do
+      {:ok, index} -> update(%{state | selected_index: index})
+      :error -> {:noreply, state}
+    end
+  end
 
   def handle_cast(%{"action" => "dual", "index" => index}, state),
     do: transform_element(state, index, &CGA3.dual/1)
@@ -266,8 +285,22 @@ defmodule PopcornCanvas.Canvas do
 
   def handle_cast(%{"action" => "delete", "index" => index}, state) do
     case parse_index(index, length(state.elements)) do
-      {:ok, index} -> update(%{state | elements: List.delete_at(state.elements, index)})
-      :error -> {:noreply, state}
+      {:ok, index} ->
+        selected_index =
+          case state.selected_index do
+            ^index -> nil
+            selected when is_integer(selected) and selected > index -> selected - 1
+            selected -> selected
+          end
+
+        update(%{
+          state
+          | elements: List.delete_at(state.elements, index),
+            selected_index: selected_index
+        })
+
+      :error ->
+        {:noreply, state}
     end
   end
 
@@ -285,7 +318,7 @@ defmodule PopcornCanvas.Canvas do
 
       color = Enum.at(@palette, 0, "#111827")
       element = %{object: object, kind: result, params: %{}, color: color}
-      update(%{state | elements: [element]})
+      update(%{state | elements: [element], selected_index: 0})
     end
   end
 
@@ -429,6 +462,7 @@ defmodule PopcornCanvas.Canvas do
       state.camera,
       state.focus,
       state.elements,
+      state.selected_index,
       state.show_sum,
       state.show_meet,
       state.show_gp,
@@ -454,11 +488,12 @@ defmodule PopcornCanvas.Canvas do
       state
     else
       svg = render_scene(state)
-      elements = render_element_list(state.elements)
+      elements = render_element_list(state.elements, state.selected_index)
+      details = render_selected_details(state.elements, state.selected_index)
 
       JS.run!(
         """
-        ({ svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor }) => {
+        ({ svg, elements, details, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor }) => {
           const patchSvg = window.__popcornCanvasPatchSvg ??= (target, markup) => {
             const parsed = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${markup}</svg>`, "image/svg+xml").documentElement;
             const sameKind = (left, right) => left.nodeType === right.nodeType && (left.nodeType !== 1 || (left.namespaceURI === right.namespaceURI && left.localName === right.localName));
@@ -503,7 +538,7 @@ defmodule PopcornCanvas.Canvas do
             sync(target, parsed);
           };
           const queue = window.__popcornCanvasRenderQueue ??= { queued: false, value: null };
-          queue.value = { svg, elements, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor };
+          queue.value = { svg, elements, details, radius, count, sum, meet, gp, sumExpression, meetExpression, gpExpression, showPointCloud, showVectorField, showGrid, pointCloudTransform, pointCloudColor, vectorFieldColor };
           if (queue.queued) return;
           queue.queued = true;
           requestAnimationFrame(() => {
@@ -511,6 +546,9 @@ defmodule PopcornCanvas.Canvas do
             const state = queue.value;
             patchSvg(document.querySelector('#cga3-scene-content'), state.svg);
             document.querySelector('#cga3-elements').innerHTML = state.elements;
+            const detailsPanel = document.querySelector('#selected-element-panel');
+            detailsPanel.innerHTML = state.details;
+            detailsPanel.hidden = state.details === '';
             document.querySelector('#cga3-zoom').value = state.radius;
             document.querySelector('#cga3-count').textContent = state.count;
             document.querySelector('#toggle-sum').textContent = state.sum ? 'Hide' : 'Show';
@@ -532,6 +570,7 @@ defmodule PopcornCanvas.Canvas do
         %{
           svg: svg,
           elements: elements,
+          details: details,
           radius: state.camera.radius,
           count: length(state.elements),
           sum: state.show_sum,
@@ -556,13 +595,28 @@ defmodule PopcornCanvas.Canvas do
   defp result_expression(nil), do: "—"
   defp result_expression(object), do: inspect(object, limit: :infinity)
 
-  defp render_element_list(elements) do
+  defp render_selected_details(elements, selected_index) do
+    case selected_index && Enum.fetch(elements, selected_index) do
+      {:ok, element} ->
+        expression = element.object |> inspect(limit: :infinity) |> escape_html()
+        params = element.params |> inspect(limit: :infinity) |> escape_html()
+        kind = escape_html(element.kind)
+
+        "<div class=\"selected-element-heading\"><h2 style=\"color:#{element.color}\">#{kind} #{selected_index + 1}</h2><button type=\"button\" data-action=\"deselect\" aria-label=\"Deselect element\">×</button></div><code>#{expression}</code><small>#{params}</small>"
+
+      _ ->
+        ""
+    end
+  end
+
+  defp render_element_list(elements, selected_index) do
     elements
     |> Enum.with_index()
     |> Enum.map_join(fn {element, index} ->
       expression = element.object |> inspect(limit: :infinity) |> escape_html()
+      pressed = if selected_index == index, do: "true", else: "false"
 
-      "<div class=\"element\" style=\"--color:#{element.color}\"><div class=\"element-info\"><span class=\"element-name\">#{element.kind} #{index + 1}</span><code class=\"element-expression\" title=\"#{expression}\">#{expression}</code></div><button type=\"button\" data-action=\"dual\" data-index=\"#{index}\">Dual</button><button type=\"button\" data-action=\"negate\" data-index=\"#{index}\">Negate</button><button type=\"button\" data-action=\"delete\" data-index=\"#{index}\" aria-label=\"Delete #{element.kind} #{index + 1}\">×</button></div>"
+      "<div class=\"element\" style=\"--color:#{element.color}\"><button class=\"element-select\" type=\"button\" data-action=\"select\" data-index=\"#{index}\" aria-pressed=\"#{pressed}\" aria-label=\"Select #{element.kind} #{index + 1}\"><span class=\"element-info\"><span class=\"element-name\">#{element.kind} #{index + 1}</span><code class=\"element-expression\" title=\"#{expression}\">#{expression}</code></span></button><button type=\"button\" data-action=\"dual\" data-index=\"#{index}\">Dual</button><button type=\"button\" data-action=\"negate\" data-index=\"#{index}\">Negate</button><button type=\"button\" data-action=\"delete\" data-index=\"#{index}\" aria-label=\"Delete #{element.kind} #{index + 1}\">×</button></div>"
     end)
   end
 
@@ -601,7 +655,32 @@ defmodule PopcornCanvas.Canvas do
 
     results = render_results(state, camera)
     overlays = render_cloud_overlays(state, camera)
-    Enum.join(grid ++ shapes ++ results ++ overlays, "")
+
+    selected_shape =
+      case state.selected_index && Enum.fetch(state.elements, state.selected_index) do
+        {:ok, element} ->
+          fragments = element |> render_element(camera) |> List.flatten()
+
+          if element.kind in ["point", "point_pair"] do
+            Enum.map(fragments, &highlight_stroke(&1, element.color))
+          else
+            fragments
+            |> Enum.reject(&Regex.match?(~r/\sstroke=\"none\"/, &1))
+            |> Enum.map(&highlight_stroke(&1, element.color))
+          end
+
+        _ ->
+          []
+      end
+
+    Enum.join(grid ++ shapes ++ results ++ overlays ++ selected_shape, "")
+  end
+
+  defp highlight_stroke(svg, color) do
+    svg
+    |> String.replace(~r/stroke=\"[^\"]*\"/, ~s(stroke="#{color}"))
+    |> String.replace(~r/stroke-width=\"[^\"]*\"/, ~s(stroke-width="4"))
+    |> String.replace(~r/\sopacity=\"[^\"]*\"/, ~s( opacity="0.35"))
   end
 
   defp render_element(%{kind: "circle", object: object, color: color}, camera) do
@@ -1228,7 +1307,7 @@ defmodule PopcornCanvas.Canvas do
         end)
 
       [
-        "<polygon points=\"#{coordinates}\" fill=\"#{color}\" fill-opacity=\"#{opacity}\" stroke=\"none\" pointer-events=\"none\"/>"
+        "<polygon points=\"#{coordinates}\" fill=\"#{color}\" fill-opacity=\"#{opacity}\" stroke=\"none\" stroke-linejoin=\"round\" pointer-events=\"none\"/>"
       ]
     else
       []
@@ -1345,7 +1424,7 @@ defmodule PopcornCanvas.Canvas do
     if path == "",
       do: [],
       else: [
-        "<path d=\"#{path}\" fill=\"#{fill}\" stroke=\"#{stroke}\" stroke-width=\"#{width}\" opacity=\"#{opacity}\" vector-effect=\"non-scaling-stroke\"/>"
+        "<path d=\"#{path}\" fill=\"#{fill}\" stroke=\"#{stroke}\" stroke-width=\"#{width}\" stroke-linejoin=\"round\" opacity=\"#{opacity}\" vector-effect=\"non-scaling-stroke\"/>"
       ]
   end
 
